@@ -68,11 +68,9 @@
 
 <script>
 // ============================================================
-//  CONFIG — put your Gemini key here
+//  CONFIG — Worker URL only. No API key in this file.
 // ============================================================
-const GEMINI_API_KEY = "AIzaSyCI1qx2WK0qb76BlMRmfxCZF2-IyiLtTf8";  // <-- replace if revoked
-const MODEL = "gemini-3.5-flash-lite";
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+const WORKER_URL = "https://tftbuddy-proxy.ashvikmathur-cyber.workers.dev";
 
 const SYSTEM_PROMPT = `You are TFT Buddy, a friendly little character living inside an Arduino TFT screen.
 Reply naturally, warmly, and briefly (maximum 1 short sentence, ideally under 12 words).
@@ -109,10 +107,7 @@ async function connectArduino() {
     connLabel.classList.add('ok');
     connectBtn.textContent = 'Disconnect';
     addMsg('Arduino connected. Buddy is awake.', 'system');
-    // give UNO ~1.8s to boot after DTR reset, then greet
-    setTimeout(() => {
-      sendToArduino('MOOD:happy');
-    }, 1800);
+    setTimeout(() => sendToArduino('MOOD:happy'), 1800);
   } catch (e) {
     addMsg('Connect failed: ' + e.message, 'system');
   }
@@ -138,8 +133,7 @@ async function sendToArduino(line) {
   if (!serialOpen || !serialWriter) return;
   try {
     const safe = line.replace(/[\r\n]/g, ' ').slice(0, 140);
-    const data = new TextEncoder().encode(safe + '\n');
-    await serialWriter.write(data);
+    await serialWriter.write(new TextEncoder().encode(safe + '\n'));
   } catch (e) {
     console.warn('serial write failed', e);
   }
@@ -181,26 +175,22 @@ async function send() {
   chat.appendChild(thinking);
   chat.scrollTop = chat.scrollHeight;
 
-  // Tell the Arduino we're thinking (face goes into thinking mood)
   sendToArduino('THINK:1');
   sendToArduino('TALK:0');
 
   try {
-    const payload = {
-      contents: [{ parts: [{ text: SYSTEM_PROMPT + '\nUser: ' + text }] }],
-      generationConfig: { maxOutputTokens: 80, temperature: 0.7 }
-    };
-    const res = await fetch(GEMINI_URL, {
+    const res = await fetch(WORKER_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ prompt: SYSTEM_PROMPT + '\nUser: ' + text })
     });
     if (!res.ok) {
       const errBody = await res.text();
-      throw new Error(`Gemini ${res.status}: ${errBody.slice(0, 200)}`);
+      throw new Error(`Worker ${res.status}: ${errBody.slice(0, 200)}`);
     }
     const data = await res.json();
-    const raw = (data.candidates?.[0]?.content?.parts?.[0]?.text) || '';
+    if (data.error) throw new Error('Worker: ' + JSON.stringify(data.error).slice(0, 200));
+    const raw = data.reply || '';
 
     const moodMatch  = raw.match(/MOOD\s*=\s*(\w+)/i);
     const replyMatch = raw.match(/REPLY\s*=\s*(.*)/is);
@@ -212,12 +202,10 @@ async function send() {
     thinking.remove();
     addMsg(reply, 'buddy', mood);
 
-    // Drive the Arduino face
     sendToArduino('THINK:0');
     sendToArduino('MOOD:' + mood);
     sendToArduino('TEXT:' + reply);
     sendToArduino('TALK:1');
-    // let the mouth run ~40ms per char, clamp 1.5s..6s
     const talkMs = Math.min(6000, Math.max(1500, 400 + reply.length * 45));
     setTimeout(() => sendToArduino('TALK:0'), talkMs);
 
