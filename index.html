@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TFT Buddy</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #101722; color: #eaf6ff;
+         font-family: 'Segoe UI', sans-serif;
+         display: flex; flex-direction: column;
+         height: 100vh; max-width: 640px; margin: 0 auto; }
+  header { padding: 14px 20px 12px; border-bottom: 1px solid #1e2d40; }
+  header h1 { color: #54eaff; font-size: 22px; letter-spacing: 1px; }
+  header p { color: #6b7f94; font-size: 12px; margin-top: 2px; }
+  .bar { display: flex; gap: 8px; align-items: center;
+         margin-top: 10px; font-size: 12px; flex-wrap: wrap; }
+  .bar button { background: #1f6feb; color: white; border: none;
+                border-radius: 6px; padding: 6px 12px; font-size: 12px;
+                cursor: pointer; }
+  .bar button:hover { background: #2d7ff9; }
+  .bar button:disabled { background: #2a3a4d; color: #5a6f84; cursor: default; }
+  #conn { margin-left: auto; font-size: 11px; color: #ff8b8b; }
+  #conn.ok { color: #7ff0c0; }
+  #chat { flex: 1; overflow-y: auto; padding: 16px 20px;
+          display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 82%; padding: 10px 14px; border-radius: 14px;
+         font-size: 14px; line-height: 1.45; word-wrap: break-word; }
+  .user { align-self: flex-end; background: #1b3a5c; color: #9fdcff;
+          border-bottom-right-radius: 4px; }
+  .buddy { align-self: flex-start; background: #16283c; color: #eaf6ff;
+           border-bottom-left-radius: 4px; }
+  .mood { font-size: 10px; color: #54eaff; margin-top: 4px; opacity: .7; }
+  .system { align-self: center; color: #6b7f94; font-size: 12px;
+            font-style: italic; }
+  footer { padding: 12px 20px 18px; display: flex; gap: 8px;
+           border-top: 1px solid #1e2d40; }
+  #input { flex: 1; background: #1b2a3d; border: none;
+           border-radius: 10px; padding: 12px 14px; color: #eaf6ff;
+           font-size: 14px; outline: none; }
+  #input:focus { background: #21344b; }
+  #send { background: #1f6feb; color: white; border: none;
+          border-radius: 10px; padding: 0 22px; font-size: 14px;
+          cursor: pointer; }
+  #send:hover { background: #2d7ff9; }
+  #send:disabled { background: #2a3a4d; color: #5a6f84; cursor: default; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>TFT BUDDY</h1>
+  <p>tiny screen companion</p>
+  <div class="bar">
+    <button id="connectBtn">Connect Arduino (USB)</button>
+    <span id="conn">no Arduino</span>
+  </div>
+</header>
+
+<div id="chat">
+  <div class="system">Say something to Buddy.</div>
+</div>
+
+<footer>
+  <input id="input" placeholder="Type a message..." autofocus>
+  <button id="send">Send</button>
+</footer>
+
+<script>
+// ============================================================
+//  CONFIG — put your Gemini key here
+// ============================================================
+const GEMINI_API_KEY = "AIzaSyCI1qx2WK0qb76BlMRmfxCZF2-IyiLtTf8";  // <-- replace if revoked
+const MODEL = "gemini-3.5-flash-lite";
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+
+const SYSTEM_PROMPT = `You are TFT Buddy, a friendly little character living inside an Arduino TFT screen.
+Reply naturally, warmly, and briefly (maximum 1 short sentence, ideally under 12 words).
+Choose exactly one emotion from: neutral, happy, sad, angry, surprised, excited, love, sleepy.
+Return exactly two lines:
+MOOD=<emotion>
+REPLY=<short response>
+Do not add markdown, quotes, or any other lines.`;
+
+const ALLOWED_MOODS = new Set(["neutral","happy","sad","angry","surprised",
+                               "excited","love","sleepy","thinking"]);
+
+// ============================================================
+//  Web Serial — talk to Arduino directly from the browser
+// ============================================================
+let serialPort = null;
+let serialWriter = null;
+let serialOpen = false;
+
+const connectBtn = document.getElementById('connectBtn');
+const connLabel  = document.getElementById('conn');
+
+async function connectArduino() {
+  if (!('serial' in navigator)) {
+    addMsg('Web Serial not supported in this browser. Use Chrome or Edge.', 'system');
+    return;
+  }
+  try {
+    serialPort = await navigator.serial.requestPort();
+    await serialPort.open({ baudRate: 115200 });
+    serialWriter = serialPort.writable.getWriter();
+    serialOpen = true;
+    connLabel.textContent = 'Arduino connected';
+    connLabel.classList.add('ok');
+    connectBtn.textContent = 'Disconnect';
+    addMsg('Arduino connected. Buddy is awake.', 'system');
+    // give UNO ~1.8s to boot after DTR reset, then greet
+    setTimeout(() => {
+      sendToArduino('MOOD:happy');
+    }, 1800);
+  } catch (e) {
+    addMsg('Connect failed: ' + e.message, 'system');
+  }
+}
+
+async function disconnectArduino() {
+  try {
+    if (serialWriter) { serialWriter.releaseLock(); serialWriter = null; }
+    if (serialPort)   { await serialPort.close(); serialPort = null; }
+  } catch (e) { /* ignore */ }
+  serialOpen = false;
+  connLabel.textContent = 'no Arduino';
+  connLabel.classList.remove('ok');
+  connectBtn.textContent = 'Connect Arduino (USB)';
+}
+
+connectBtn.onclick = () => {
+  if (serialOpen) disconnectArduino();
+  else connectArduino();
+};
+
+async function sendToArduino(line) {
+  if (!serialOpen || !serialWriter) return;
+  try {
+    const safe = line.replace(/[\r\n]/g, ' ').slice(0, 140);
+    const data = new TextEncoder().encode(safe + '\n');
+    await serialWriter.write(data);
+  } catch (e) {
+    console.warn('serial write failed', e);
+  }
+}
+
+// ============================================================
+//  Chat
+// ============================================================
+const chat  = document.getElementById('chat');
+const input = document.getElementById('input');
+const btn   = document.getElementById('send');
+let busy = false;
+
+function addMsg(text, cls, mood) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + cls;
+  div.textContent = text;
+  if (mood) {
+    const m = document.createElement('div');
+    m.className = 'mood';
+    m.textContent = 'mood: ' + mood;
+    div.appendChild(m);
+  }
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+async function send() {
+  const text = input.value.trim();
+  if (!text || busy) return;
+  input.value = '';
+  addMsg(text, 'user');
+  busy = true;
+  btn.disabled = true;
+
+  const thinking = document.createElement('div');
+  thinking.className = 'msg buddy';
+  thinking.textContent = '...';
+  chat.appendChild(thinking);
+  chat.scrollTop = chat.scrollHeight;
+
+  // Tell the Arduino we're thinking (face goes into thinking mood)
+  sendToArduino('THINK:1');
+  sendToArduino('TALK:0');
+
+  try {
+    const payload = {
+      contents: [{ parts: [{ text: SYSTEM_PROMPT + '\nUser: ' + text }] }],
+      generationConfig: { maxOutputTokens: 80, temperature: 0.7 }
+    };
+    const res = await fetch(GEMINI_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      const errBody = await res.text();
+      throw new Error(`Gemini ${res.status}: ${errBody.slice(0, 200)}`);
+    }
+    const data = await res.json();
+    const raw = (data.candidates?.[0]?.content?.parts?.[0]?.text) || '';
+
+    const moodMatch  = raw.match(/MOOD\s*=\s*(\w+)/i);
+    const replyMatch = raw.match(/REPLY\s*=\s*(.*)/is);
+    let mood = moodMatch ? moodMatch[1].toLowerCase() : 'neutral';
+    if (!ALLOWED_MOODS.has(mood)) mood = 'neutral';
+    let reply = replyMatch ? replyMatch[1].trim() : raw.trim();
+    reply = reply.replace(/\s+/g, ' ').slice(0, 200) || 'I got a little lost.';
+
+    thinking.remove();
+    addMsg(reply, 'buddy', mood);
+
+    // Drive the Arduino face
+    sendToArduino('THINK:0');
+    sendToArduino('MOOD:' + mood);
+    sendToArduino('TEXT:' + reply);
+    sendToArduino('TALK:1');
+    // let the mouth run ~40ms per char, clamp 1.5s..6s
+    const talkMs = Math.min(6000, Math.max(1500, 400 + reply.length * 45));
+    setTimeout(() => sendToArduino('TALK:0'), talkMs);
+
+  } catch (e) {
+    thinking.remove();
+    addMsg('Error: ' + e.message, 'system');
+    sendToArduino('THINK:0');
+  }
+
+  busy = false;
+  btn.disabled = false;
+  input.focus();
+}
+
+btn.onclick = send;
+input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+</script>
+</body>
+</html>
