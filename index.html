@@ -20,6 +20,9 @@
                 cursor: pointer; }
   .bar button:hover { background: #2d7ff9; }
   .bar button:disabled { background: #2a3a4d; color: #5a6f84; cursor: default; }
+  .bar button.listening { background: #6b3fb8; }
+  .bar button.listening:hover { background: #7d4fd0; }
+  .bar button.listening.active { background: #9c7f; color: #101722; }
   #conn { margin-left: auto; font-size: 11px; color: #ff8b8b; }
   #conn.ok { color: #7ff0c0; }
   #chat { flex: 1; overflow-y: auto; padding: 16px 20px;
@@ -53,6 +56,8 @@
   <p>tiny screen companion</p>
   <div class="bar">
     <button id="connectBtn">Connect Arduino (USB)</button>
+    <button id="listenMusicBtn" class="listening">♪ Listening to music</button>
+    <button id="listenYouBtn" class="listening">👂 Listening to you</button>
     <span id="conn">no Arduino</span>
   </div>
 </header>
@@ -81,10 +86,11 @@ REPLY=<short response>
 Do not add markdown, quotes, or any other lines.`;
 
 const ALLOWED_MOODS = new Set(["neutral","happy","sad","angry","surprised",
-                               "excited","love","sleepy","thinking"]);
+                               "excited","love","sleepy","thinking",
+                               "listening_music","listening_you"]);
 
 // ============================================================
-//  Web Serial — talk to Arduino directly from the browser
+//  Web Serial
 // ============================================================
 let serialPort = null;
 let serialWriter = null;
@@ -140,6 +146,36 @@ async function sendToArduino(line) {
 }
 
 // ============================================================
+//  Mood buttons — listening variants
+// ============================================================
+const listenMusicBtn = document.getElementById('listenMusicBtn');
+const listenYouBtn   = document.getElementById('listenYouBtn');
+let activeListenMood = null;
+
+function setListenMood(moodName, btn) {
+  // Toggle off if already active — send neutral instead
+  if (activeListenMood === moodName) {
+    activeListenMood = null;
+    btn.classList.remove('active');
+    sendToArduino('MOOD:neutral');
+    addMsg('(listening mood cleared)', 'system');
+    return;
+  }
+  // Clear any other active listening button
+  listenMusicBtn.classList.remove('active');
+  listenYouBtn.classList.remove('active');
+  activeListenMood = moodName;
+  btn.classList.add('active');
+  sendToArduino('TALK:0');
+  sendToArduino('MOOD:' + moodName);
+  addMsg('(Buddy is now ' + (moodName === 'listening_music'
+    ? 'listening to music ♪' : 'carefully listening to you 👂') + ')', 'system');
+}
+
+listenMusicBtn.onclick = () => setListenMood('listening_music', listenMusicBtn);
+listenYouBtn.onclick   = () => setListenMood('listening_you',   listenYouBtn);
+
+// ============================================================
 //  Chat
 // ============================================================
 const chat  = document.getElementById('chat');
@@ -168,6 +204,11 @@ async function send() {
   addMsg(text, 'user');
   busy = true;
   btn.disabled = true;
+
+  // Sending a message ends any listening mood
+  activeListenMood = null;
+  listenMusicBtn.classList.remove('active');
+  listenYouBtn.classList.remove('active');
 
   const thinking = document.createElement('div');
   thinking.className = 'msg buddy';
